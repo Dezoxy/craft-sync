@@ -1,6 +1,7 @@
 import copy
 import io
 import json
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -68,7 +69,8 @@ class PublisherTests(unittest.TestCase):
                                 "--stage", str(self.stage)]), patch.object(pub, "Craft") as api:
             pub.main()
             api.assert_not_called()
-        self.assertEqual(json.loads((self.stage / "plan.json").read_text()), self.plan)
+        self.assertEqual(json.loads((self.stage / "plan.json").read_text()),
+                         {"guide": {"markdown": "Guide\n"}})
 
     def test_source_boundary(self):
         (self.root / "guide.md").write_text("Safe")
@@ -91,9 +93,54 @@ class PublisherTests(unittest.TestCase):
         self.assertNotIn("Unlisted text", (self.stage / "plan.json").read_text())
 
     def test_missing_view_fails_preparation(self):
-        with patch("subprocess.run"):
-            with self.assertRaisesRegex(pub.SyncError, "view PNG missing"):
+        def exported_workspace(command, **kwargs):
+            mount = command[command.index("-v") + 1].split(":")[0]
+            out = Path(mount) / "out"
+            out.mkdir(exist_ok=True)
+            (out / "workspace.json").write_text(json.dumps({
+                "views": {"systemContextViews": [{"key": "Context"}, {"key": "Context-key"}]}}))
+            (out / "Context-key.png").write_bytes(pub.PNG)
+
+        with patch("subprocess.run", side_effect=exported_workspace):
+            with self.assertRaisesRegex(pub.SyncError, "absent from the compiled workspace"):
                 pub.render("workspace {}", "Absent")
+            with self.assertRaisesRegex(pub.SyncError, "collides"):
+                pub.render("workspace {}", "Context-key")
+            with self.assertRaisesRegex(pub.SyncError, "view PNG missing"):
+                pub.render("workspace {}", "Context")
+
+    @unittest.skipUnless(os.environ.get("TEST_STRUCTURIZR") == "1", "requires Docker renderer")
+    def test_synthetic_workspace_legend_is_not_a_view(self):
+        fixture = Path(__file__).resolve().parents[1] / "examples/workspace.dsl"
+        with self.assertRaisesRegex(pub.SyncError, "absent from the compiled workspace"):
+            pub.render(fixture.read_text(), "SystemContext-key")
+
+    def test_indented_markdown_survives_prepare_apply_and_reapply(self):
+        body = "    example()\n    second_line()  \n"
+        (self.root / "guide.md").write_text(body)
+        (self.root / "craft-sync.json").write_text(json.dumps({
+            "entries": [{"key": "guide", "markdown": "guide.md"}]}))
+        pub.prepare(self.root, "craft-sync.json", self.stage)
+        self.plan = json.loads((self.stage / "plan.json").read_text())
+        self.api.pages["page"][0]["markdown"] = body.lstrip()
+        self.sync()
+        self.assertEqual(self.api.pages["page"][0]["markdown"], body)
+        self.sync()
+        self.assertEqual(self.api.writes, [("PUT", "/blocks")])
+
+    def test_response_losing_indentation_is_rejected(self):
+        self.plan["guide"]["markdown"] = "    example()"
+        request = self.api.request
+
+        def normalize(method, path, **kwargs):
+            result = request(method, path, **kwargs)
+            if method == "PUT":
+                result["items"][0]["markdown"] = "example()"
+            return result
+
+        with patch.object(self.api, "request", side_effect=normalize):
+            with self.assertRaisesRegex(pub.SyncError, "different Markdown"):
+                self.sync()
 
     def test_skip_unchanged_and_preserve_siblings(self):
         self.sync()

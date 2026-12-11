@@ -45,13 +45,14 @@ The job uses an ephemeral GitHub-hosted runner. Caller content and the manifest 
 
 - All local inputs and remote mappings are checked before any write. The publisher compares the managed text block’s Markdown and updates changed blocks by ID. Updating that block replaces its text, including edits people made inside it.
 - For a diagram, Structurizr exports a PNG. The publisher creates a child revision page for the renderer version, view and workspace content, uploads the PNG there, and then updates the stable synopsis with a link to the revision. A changed synopsis alone reuses the image. An edit elsewhere in the same DSL can create a new revision. The reserved `Diagram <hash>` pages are publisher-owned. Earlier revisions remain accessible. [Structurizr export](https://docs.structurizr.com/export) · [Playwright-enabled binary](https://docs.structurizr.com/binaries) · [Craft block links and uploads](https://connect.craft.do/api-docs/documents/)
-- Removing a mapping leaves its page, text and images in Craft. To recover from an interruption, inspect the affected page, then rerun the same trusted commit. A rerun rereads managed state, resumes an empty image revision, and reuses an already uploaded image. Ambiguous revisions, missing blocks and unexpected response shapes stop the run. Writes across several pages are not transactional. The workflow serializes runs per caller; separate caller repositories cannot share that lock.
+- Removing a mapping leaves its page, text and images in Craft. After an interruption, inspect the affected page and run the current default-branch commit. Apply checks the caller’s default-branch name and current SHA immediately before publishing. A stale run skips the write step. A current run rereads managed state, resumes an empty image revision, and reuses an already uploaded image. Ambiguous revisions, missing blocks and unexpected response shapes stop the run. Earlier pages may have been updated when a later write fails. Each caller has separate preview and apply queues. Keep one publishing repository per destination.
 - Coverage is explicit. Unlisted files and views are outside the manifest. There is no recursive Markdown discovery, relative asset upload, link rewriting, interactive diagram, theme download, multi-file DSL, or round-trip editing. Markdown is sent to Craft as text-block Markdown. Complex constructs depend on Craft’s parser. If its returned Markdown differs, apply stops for inspection. Text and DSL sources are limited to 1 MiB each and exported images to 10 MiB.
 
 ## Run the synthetic checks
 
 ```sh
 python3 -m unittest discover -s tests -v
+ruby tests/workflow_test.rb
 python3 -I publisher.py prepare --root . --manifest examples/manifest.json --stage /tmp/craft-preview-example
 ```
 

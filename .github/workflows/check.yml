@@ -11,6 +11,9 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -m unittest discover -s tests -v
+        env:
+          TEST_STRUCTURIZR: "1"
+      - run: ruby tests/workflow_test.rb
 
   synthetic-caller:
     uses: ./.github/workflows/publish.yml

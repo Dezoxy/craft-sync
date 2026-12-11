@@ -50,10 +50,23 @@ def render(dsl, view):
                    "--security-opt=no-new-privileges", "--pids-limit=512",
                    "--memory=4g", "--user", f"{os.getuid()}:{os.getgid()}",
                    "-e", "HOME=/tmp", "-v", f"{work}:/usr/local/structurizr",
-                   IMAGE, "export", "-workspace", "workspace.dsl", "-format", "png",
-                   "-output", "out"]
-        subprocess.run(command, check=True, timeout=450, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL)
+                   IMAGE, "export", "-workspace", "workspace.dsl", "-output", "out"]
+
+        def export(fmt):
+            subprocess.run([*command, "-format", fmt], check=True, timeout=450,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        export("json")
+        model = work / "out" / "workspace.json"
+        check(not model.parent.is_symlink() and not model.is_symlink() and model.is_file(),
+              "compiled workspace JSON missing")
+        views = json.loads(model.read_text(encoding="utf-8"))["views"]
+        keys = {v["key"] for group, entries in views.items() if group.endswith("Views")
+                for v in entries}
+        check(view in keys, "requested view is absent from the compiled workspace")
+        check(not (view.endswith("-key") and view[:-4] in keys),
+              "requested view filename collides with another view's legend")
+        export("png")
         path = work / "out" / (view + ".png")
         check(not path.parent.is_symlink() and not path.is_symlink() and path.is_file(),
               "requested view PNG missing from Structurizr export")
@@ -80,8 +93,8 @@ def prepare(root, manifest, stage):
             key = row["key"]
             check(isinstance(key, str) and KEY.fullmatch(key) and key not in plan,
                   "invalid or duplicate entry key")
-            body = source(root, row["markdown"], ".md").strip()
-            check(body, "empty Markdown")
+            body = source(root, row["markdown"], ".md")
+            check(body.strip(), "empty Markdown")
             selected_md.add(root / row["markdown"])
             item = {"markdown": body}
             if "workspace" in row:
@@ -164,7 +177,7 @@ def inspect_target(api, target, item):
     owned = [b for b in blocks if b.get("id") == target["block"] and b.get("type") == "text"]
     check(len(owned) == 1 and isinstance(owned[0].get("markdown"), str),
           "managed text block missing, moved or converted to another type")
-    state = {"current": owned[0]["markdown"].strip()}
+    state = {"current": owned[0]["markdown"]}
     if "image" in item:
         title = "Diagram " + item["image"]
         revisions = [b for b in blocks if b.get("type") == "page" and
@@ -213,12 +226,13 @@ def reconcile(api, plan, targets, stage):
                 upload = api.request("POST", "/upload", body=data,
                                      query={"position": "end", "pageId": revision})
                 check(upload.get("blockId"), "Craft did not acknowledge the image upload")
-            markdown += f"\n\n[Current diagram](block://{revision})"
-        if state["current"] != markdown:
+            markdown = markdown.rstrip("\n") + f"\n\n[Current diagram](block://{revision})"
+        if state["current"].rstrip("\n") != markdown.rstrip("\n"):
             result = api.request("PUT", "/blocks", body={
                 "blocks": [{"id": target["block"], "markdown": markdown}]})
             block = returned_item(result)
-            check(block["id"] == target["block"] and block.get("markdown", "").strip() == markdown,
+            check(block["id"] == target["block"] and isinstance(block.get("markdown"), str)
+                  and block["markdown"].rstrip("\n") == markdown.rstrip("\n"),
                   "Craft returned different Markdown; inspect formatting before retry")
             changed += 1
     print(f"Updated {changed} of {len(plan)} managed text blocks.")

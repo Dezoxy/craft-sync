@@ -21,7 +21,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     concurrency:
-      group: craft-sync-${{ github.repository }}
+      group: craft-sync-${{ github.repository }}-${{ inputs.apply }}
+      queue: max
       cancel-in-progress: false
     steps:
       - name: Check caller event and ref
@@ -50,8 +51,29 @@ jobs:
         env:
           MANIFEST: ${{ inputs.manifest }}
         run: python3 -I publisher/publisher.py prepare --root source --manifest "$MANIFEST" --stage "$RUNNER_TEMP/craft-sync-stage"
-      - name: Apply to mapped Craft blocks
+      - name: Check that the prepared commit is still the default branch head
+        id: freshness
         if: inputs.apply
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # GraphQL resolves the two variables from the -f arguments.
+          # shellcheck disable=SC2016
+          head=$(gh api graphql -f owner="${GITHUB_REPOSITORY%/*}" -f repo="${GITHUB_REPOSITORY#*/}" \
+            -f query='query($owner:String!, $repo:String!) { repository(owner:$owner, name:$repo) { defaultBranchRef { name target { oid } } } }' \
+            --jq '.data.repository.defaultBranchRef | [.name, .target.oid] | @tsv')
+          IFS=$'\t' read -r branch sha <<< "$head"
+          if [[ -z "$branch" || ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Could not verify the caller's default branch head."
+            exit 1
+          fi
+          if [[ "$GITHUB_REF" == "refs/heads/$branch" && "$GITHUB_SHA" == "$sha" ]]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping publish because the prepared commit is stale."
+          fi
+      - name: Apply to mapped Craft blocks
+        if: inputs.apply && steps.freshness.outputs.current == 'true'
         env:
           CRAFT_CONNECTION: ${{ secrets.craft_connection }}
         run: python3 -I publisher/publisher.py apply --stage "$RUNNER_TEMP/craft-sync-stage"
