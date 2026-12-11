@@ -4,6 +4,6 @@ permissions:
   contents: read
 jobs:
   preview:
-    uses: Dezoxy/craft-sync/.github/workflows/publish.yml@REPLACE_WITH_REVIEWED_40_HEX_COMMIT
+    uses: Dezoxy/craft-sync/.github/workflows/publish.yml@88eea4121e1e65e1cc738376385781eee0b44bb4
     with:
       manifest: craft-sync.json

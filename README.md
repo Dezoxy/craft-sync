@@ -4,7 +4,7 @@ Publish selected Markdown files and Structurizr C4 views from GitHub Actions to 
 
 ## Preview from a caller
 
-1. Copy [the manual caller](examples/caller.yml) to `.github/workflows/craft-preview.yml` in a public or private repository. Replace the placeholder after `@` with the full 40-character SHA of a reviewed publisher commit. The job checks out its implementation at the called workflow SHA and its inputs at the caller commit. This requires GitHub.com workflow identity contexts. [GitHub workflow contexts](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts)
+1. Copy [the manual caller](examples/caller.yml) to `.github/workflows/craft-preview.yml` in a public or private repository. Review the pinned publisher commit before adopting it. Update the full 40-character SHA after reviewing later changes. The job checks out its implementation at the called workflow SHA and its inputs at the caller commit. This requires GitHub.com workflow identity contexts. [GitHub workflow contexts](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts)
 2. Create `craft-sync.json` using [the synthetic manifest](examples/manifest.json). Paths are relative to the caller checkout. Give each entry a unique key and a Markdown file. For a diagram, also specify the standalone workspace DSL and exact view key. The Markdown is the human-readable synopsis.
 3. Run **Preview Craft content** from Actions. Preview reads the exact mapped sources, renders requested PNGs, and reports counts. Missing files, unsupported paths, invalid configuration or missing views fail the job. No Craft credentials are needed. A preview checks source coverage only.
 
@@ -29,7 +29,7 @@ To opt in after reviewing a preview, use this job in a manually dispatched calle
 ```yaml
 jobs:
   publish:
-    uses: Dezoxy/craft-sync/.github/workflows/publish.yml@REPLACE_WITH_REVIEWED_40_HEX_COMMIT
+    uses: Dezoxy/craft-sync/.github/workflows/publish.yml@88eea4121e1e65e1cc738376385781eee0b44bb4
     with:
       manifest: craft-sync.json
       apply: true
