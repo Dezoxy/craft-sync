@@ -29,7 +29,7 @@ To opt in after reviewing a preview, use this job in a manually dispatched calle
 ```yaml
 jobs:
   publish:
-    uses: Dezoxy/craft-sync/.github/workflows/publish.yml@88eea4121e1e65e1cc738376385781eee0b44bb4
+    uses: Dezoxy/craft-sync/.github/workflows/publish.yml@9768896b552612cbaac4d50b18360fdb7be684b2
     with:
       manifest: craft-sync.json
       apply: true
