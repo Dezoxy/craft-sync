@@ -1,0 +1,9 @@
+name: Preview Craft content
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  preview:
+    uses: Dezoxy/craft-sync/.github/workflows/publish.yml@9768896b552612cbaac4d50b18360fdb7be684b2
+    with:
+      manifest: craft-sync.json

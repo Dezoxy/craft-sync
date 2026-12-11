@@ -1,0 +1,8 @@
+# actionlint 1.7.12 predates GitHub.com's reusable-workflow identity fields.
+# The synthetic caller exercises both on a hosted runner.
+paths:
+  .github/workflows/publish.yml:
+    ignore:
+      - '^property "workflow_(repository|sha)" is not defined in object type \{check_run_id:'
+      # GitHub.com supports queue: max to retain pending apply jobs.
+      - '^unexpected key "queue" for "concurrency" section'
