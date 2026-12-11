@@ -3,6 +3,7 @@ import io
 import json
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -76,6 +77,19 @@ class PublisherTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(pub.SyncError):
                 pub.source(self.root, name, ".md")
 
+    def test_coverage_omits_unlisted_content(self):
+        (self.root / "docs").mkdir()
+        (self.root / "docs/omitted.md").write_text("Unlisted text")
+        (self.root / "README.md").write_text("Intro")
+        (self.root / "craft-sync.json").write_text(json.dumps({
+            "entries": [{"key": "guide", "markdown": "README.md"}]}))
+        report = io.StringIO()
+        with redirect_stdout(report):
+            pub.prepare(self.root, "craft-sync.json", self.stage)
+        self.assertIn("1 README/docs Markdown files outside", report.getvalue())
+        self.assertNotIn("omitted.md", report.getvalue())
+        self.assertNotIn("Unlisted text", (self.stage / "plan.json").read_text())
+
     def test_missing_view_fails_preparation(self):
         with patch("subprocess.run"):
             with self.assertRaisesRegex(pub.SyncError, "view PNG missing"):
@@ -139,7 +153,7 @@ class PublisherTests(unittest.TestCase):
         self.assertFalse(self.api.writes)
 
     def test_transport_contract(self):
-        api = pub.Craft("https://connect.craft.do/link/example/api/v1", "synthetic")
+        api = pub.Craft("https://connect.craft.do/links/example/api/v1", "synthetic")
         with patch.object(api.http, "open", return_value=io.BytesIO(b'{"blockId":"test"}')) as send:
             api.request("POST", "/upload", query={"position": "end", "pageId": "page"},
                         body=pub.PNG)

@@ -16,7 +16,7 @@ Store the following JSON as a GitHub Actions secret named `CRAFT_CONNECTION` in 
 
 ```json
 {
-  "url": "https://connect.craft.do/link/EXAMPLE/api/v1",
+  "url": "https://connect.craft.do/links/EXAMPLE/api/v1",
   "targets": {
     "guide":   {"page": "example-guide-page", "block": "example-guide-body"},
     "context": {"page": "example-context-page", "block": "example-context-body"}
@@ -37,7 +37,9 @@ jobs:
       craft_connection: ${{ secrets.CRAFT_CONNECTION }}
 ```
 
-The job uses an ephemeral GitHub-hosted runner. Caller content and the manifest stay in the caller’s run and the configured Craft destination. The renderer sees a disposable directory containing only the selected DSL, has outbound networking disabled, and receives no Craft secret. Run output contains counts and diagnostic categories. The workflow uploads no artifacts and uses no shared cache.
+For publishing after merges, change the caller trigger to `on: {push: {branches: [main]}}` after validating the destination. Substitute the actual default branch. Each push rechecks the allowlist, so a rename or removed source is visible as a coverage error.
+
+The job uses an ephemeral GitHub-hosted runner. Caller content and the manifest stay in the caller’s run and the configured Craft destination. The renderer sees a disposable directory containing only the selected DSL, has outbound networking disabled, and receives no Craft secret. Run output reports the count of unmapped README/docs Markdown files and the count of other PNGs (including legends) omitted from each view export. The workflow uploads no artifacts and uses no shared cache.
 
 ## What gets updated
 

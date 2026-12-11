@@ -60,7 +60,8 @@ def render(dsl, view):
         check(0 < path.stat().st_size <= 10 * 1024 * 1024, "render exceeds 10 MiB")
         data = path.read_bytes()
         check(data.startswith(PNG), "renderer returned invalid PNG")
-        return data
+        other_pngs = sum(1 for other in path.parent.glob("*.png") if other != path)
+        return data, other_pngs
 
 
 def prepare(root, manifest, stage):
@@ -70,6 +71,7 @@ def prepare(root, manifest, stage):
           "manifest must contain 1–50 entries")
     stage.mkdir(mode=0o700, parents=False, exist_ok=False)
     plan = {}
+    selected_md = set()
     for index, row in enumerate(config["entries"], 1):
         try:
             check(isinstance(row, dict) and set(row) in (
@@ -80,12 +82,14 @@ def prepare(root, manifest, stage):
                   "invalid or duplicate entry key")
             body = source(root, row["markdown"], ".md").strip()
             check(body, "empty Markdown")
+            selected_md.add(root / row["markdown"])
             item = {"markdown": body}
             if "workspace" in row:
                 check(isinstance(row["view"], str) and KEY.fullmatch(row["view"]),
                       "invalid view key")
                 dsl = source(root, row["workspace"], ".dsl")
-                data = render(dsl, row["view"])
+                data, other_pngs = render(dsl, row["view"])
+                print(f"Entry {index}: selected one view; omitted {other_pngs} other PNGs (views or legends) from this export.")
                 # Exported metadata can vary between runs. Identify the rendering inputs.
                 identity = json.dumps([IMAGE, row["view"], dsl]).encode()
                 digest = hashlib.sha256(identity).hexdigest()
@@ -98,6 +102,11 @@ def prepare(root, manifest, stage):
     (stage / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
     images = sum("image" in item for item in plan.values())
     print(f"Prepared {len(plan)} Markdown blocks and {images} view PNGs. Only mapped inputs are covered.")
+    candidates = {root / "README.md"} if (root / "README.md").is_file() else set()
+    docs = root / "docs"
+    if docs.is_dir() and not docs.is_symlink():
+        candidates.update(p for p in docs.rglob("*.md") if p.is_file() and not p.is_symlink())
+    print(f"Coverage: {len(candidates - selected_md)} README/docs Markdown files outside the allowlist.")
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -108,7 +117,7 @@ class NoRedirect(HTTPRedirectHandler):
 class Craft:
     def __init__(self, url, token=None):
         check(isinstance(url, str) and re.fullmatch(
-            r"https://connect\.craft\.do/link/[A-Za-z0-9_-]+/api/v1", url),
+            r"https://connect\.craft\.do/links?/[A-Za-z0-9_-]+/api/v1", url),
             "invalid Selected Documents connection URL")
         self.url = url
         self.headers = {"Accept": "application/json"}
