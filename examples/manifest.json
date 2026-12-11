@@ -1,0 +1,6 @@
+{
+  "entries": [
+    {"key": "guide", "markdown": "examples/guide.md"},
+    {"key": "context", "markdown": "examples/context.md", "workspace": "examples/workspace.dsl", "view": "SystemContext"}
+  ]
+}

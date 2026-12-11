@@ -1,0 +1,9 @@
+name: Preview Craft content
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  preview:
+    uses: Dezoxy/craft-sync/.github/workflows/publish.yml@REPLACE_WITH_REVIEWED_40_HEX_COMMIT
+    with:
+      manifest: craft-sync.json

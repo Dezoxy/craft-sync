@@ -1,0 +1,57 @@
+name: Publish to Craft
+on:
+  workflow_call:
+    inputs:
+      manifest:
+        type: string
+        default: craft-sync.json
+      apply:
+        type: boolean
+        default: false
+    secrets:
+      craft_connection:
+        description: Selected Documents connection and destination mapping, required for apply
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    concurrency:
+      group: craft-sync-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+      - name: Check caller event and ref
+        env:
+          TRUSTED_EVENT: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+          ALLOWED_REF: ${{ !inputs.apply || github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+        run: |
+          if [[ "$TRUSTED_EVENT" != true || "$ALLOWED_REF" != true ]]; then
+            echo "Use push or workflow_dispatch. Apply requires the default branch."
+            exit 1
+          fi
+      - name: Check out the publisher at the called workflow commit
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: publisher
+          persist-credentials: false
+      - name: Check out caller data
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: source
+          persist-credentials: false
+      - name: Validate and prepare selected sources
+        env:
+          MANIFEST: ${{ inputs.manifest }}
+        run: python3 -I publisher/publisher.py prepare --root source --manifest "$MANIFEST" --stage "$RUNNER_TEMP/craft-sync-stage"
+      - name: Apply to mapped Craft blocks
+        if: inputs.apply
+        env:
+          CRAFT_CONNECTION: ${{ secrets.craft_connection }}
+        run: python3 -I publisher/publisher.py apply --stage "$RUNNER_TEMP/craft-sync-stage"
