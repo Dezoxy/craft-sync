@@ -8,6 +8,10 @@ on:
       apply:
         type: boolean
         default: false
+      images_artifact:
+        description: Name of the same-run artifact containing selected PNG files
+        type: string
+        default: ''
     secrets:
       craft_connection:
         description: Selected Documents connection and destination mapping, required for apply
@@ -47,10 +51,22 @@ jobs:
           ref: ${{ github.sha }}
           path: source
           persist-credentials: false
+      - name: Download selected PNG files
+        if: inputs.images_artifact != ''
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: ${{ inputs.images_artifact }}
+          path: ${{ runner.temp }}/craft-images
       - name: Validate and prepare selected sources
         env:
           MANIFEST: ${{ inputs.manifest }}
-        run: python3 -I publisher/publisher.py prepare --root source --manifest "$MANIFEST" --stage "$RUNNER_TEMP/craft-sync-stage"
+          IMAGES_ARTIFACT: ${{ inputs.images_artifact }}
+        run: |
+          args=(--root source --manifest "$MANIFEST" --stage "$RUNNER_TEMP/craft-sync-stage")
+          if [[ -n "$IMAGES_ARTIFACT" ]]; then
+            args+=(--images "$RUNNER_TEMP/craft-images")
+          fi
+          python3 -I publisher/publisher.py prepare "${args[@]}"
       - name: Check that the prepared commit is still the default branch head
         id: freshness
         if: inputs.apply

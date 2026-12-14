@@ -19,6 +19,42 @@ class WorkflowTest < Minitest::Test
     assert_equal "max", lock.fetch("queue")
   end
 
+  def test_prepare_receives_images_directory_only_when_artifact_is_named
+    # Psych interprets the unquoted YAML key "on" as true.
+    inputs = WORKFLOW.fetch(true).fetch("workflow_call").fetch("inputs")
+    assert_equal "string", inputs.fetch("images_artifact").fetch("type")
+    assert_equal "", inputs.fetch("images_artifact").fetch("default")
+
+    steps = JOB.fetch("steps")
+    download_index = steps.index { |step| step.fetch("uses", "").start_with?("actions/download-artifact@") }
+    download = steps.fetch(download_index)
+    prepare = steps.fetch(download_index + 1)
+    assert_equal "actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c", download.fetch("uses")
+    assert_equal "inputs.images_artifact != ''", download.fetch("if")
+    assert_equal({
+      "name" => '${{ inputs.images_artifact }}',
+      "path" => '${{ runner.temp }}/craft-images'
+    }, download.fetch("with"))
+    assert_equal '${{ inputs.images_artifact }}', prepare.fetch("env").fetch("IMAGES_ARTIFACT")
+
+    Dir.mktmpdir do |dir|
+      python = File.join(dir, "python3")
+      File.write(python, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+      File.chmod(0o700, python)
+      runner_temp = File.join(dir, "runner temp")
+      env = { "PATH" => "#{dir}:#{ENV.fetch('PATH')}", "RUNNER_TEMP" => runner_temp,
+              "MANIFEST" => "docs/publish manifest.json" }
+      expected = ["-I", "publisher/publisher.py", "prepare", "--root", "source",
+                  "--manifest", env.fetch("MANIFEST"), "--stage", "#{runner_temp}/craft-sync-stage"]
+      { "" => [], "selected-pngs" => ["--images", "#{runner_temp}/craft-images"] }.each do |name, extra|
+        output, error, status = Open3.capture3(env.merge("IMAGES_ARTIFACT" => name),
+                                               "bash", "-eo", "pipefail", "-c", prepare.fetch("run"))
+        assert status.success?, error
+        assert_equal expected + extra, output.lines(chomp: true)
+      end
+    end
+  end
+
   def test_only_a_fresh_apply_can_reach_craft
     steps = JOB.fetch("steps")
     guard_index = steps.index { |step| step["id"] == "freshness" }

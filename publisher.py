@@ -1,10 +1,13 @@
 """Prepare explicitly mapped inputs, then reconcile dedicated Craft blocks."""
 
 import argparse
+import binascii
 import hashlib
 import json
 import os
 import re
+import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -17,6 +20,7 @@ IMAGE = ("structurizr/structurizr@sha256:"
          "c89b54231c42da90484e6bf4e398f36a40123cb4b12c9d5f09c27eef3dc9644c")
 KEY = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}")
 PNG = b"\x89PNG\r\n\x1a\n"
+MAX_PNG_BYTES = 10 * 1024 * 1024
 
 
 class SyncError(Exception):
@@ -77,7 +81,76 @@ def render(dsl, view):
         return data, other_pngs
 
 
-def prepare(root, manifest, stage):
+def validate_png(data):
+    check(data.startswith(PNG), "invalid PNG signature")
+    offset = len(PNG)
+    saw_data = False
+    data_bytes = 0
+    data_ended = False
+    while offset + 12 <= len(data):
+        size, kind = struct.unpack_from(">I4s", data, offset)
+        end = offset + 8 + size
+        check(end + 4 <= len(data), "truncated PNG chunk")
+        check(re.fullmatch(rb"[A-Za-z]{2}[A-Z][A-Za-z]", kind), "invalid PNG chunk type")
+        expected_crc, = struct.unpack_from(">I", data, end)
+        check(binascii.crc32(memoryview(data)[offset + 4:end]) == expected_crc,
+              "invalid PNG chunk checksum")
+        if offset == len(PNG):
+            check(kind == b"IHDR" and size == 13, "invalid PNG header")
+            width, height, depth, color, compression, filtering, interlace = (
+                struct.unpack_from(">IIBBBBB", data, offset + 8))
+            depths = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4),
+                      4: (8, 16), 6: (8, 16)}
+            check(0 < width < 2**31 and 0 < height < 2**31
+                  and depth in depths.get(color, ()) and compression == filtering == 0
+                  and interlace in (0, 1), "invalid PNG header")
+        else:
+            check(kind != b"IHDR", "duplicate PNG header")
+        if kind == b"IDAT":
+            check(not data_ended, "nonconsecutive PNG data chunks")
+            saw_data = True
+            data_bytes += size
+        elif saw_data:
+            data_ended = True
+        if kind == b"IEND":
+            check(size == 0 and data_bytes and end + 4 == len(data), "invalid PNG end chunk")
+            return
+        offset = end + 4
+    raise SyncError("missing or truncated PNG end chunk")
+
+
+def read_png(directory, name):
+    check(isinstance(name, str) and name.endswith(".png") and KEY.fullmatch(name[:-4]),
+          "expected a PNG basename such as Diagram.png")
+    check(directory is not None, "PNG entries require --images")
+    root_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root_fd)
+        except OSError:
+            raise SyncError("PNG missing or inaccessible, or is a symlink") from None
+        try:
+            info = os.fstat(fd)
+            check(stat.S_ISREG(info.st_mode), "PNG must be a regular file")
+            check(info.st_size <= MAX_PNG_BYTES, "PNG exceeds 10 MiB")
+            with os.fdopen(fd, "rb", closefd=False) as png:
+                data = png.read(MAX_PNG_BYTES + 1)
+            check(len(data) <= MAX_PNG_BYTES, "PNG exceeds 10 MiB")
+        finally:
+            os.close(fd)
+    finally:
+        os.close(root_fd)
+    validate_png(data)
+    return data
+
+
+def prepare(root, manifest, stage, images=None):
+    if images is not None:
+        images = Path(os.path.abspath(images))
+        check(images.resolve() == images and images.is_dir(),
+              "--images must be a directory without symlinks")
+        check(not images.is_relative_to(root.resolve()),
+              "--images must be outside the source tree")
     config = json.loads(source(root, manifest, ".json"))
     check(isinstance(config, dict) and set(config) == {"entries"}
           and isinstance(config["entries"], list) and 0 < len(config["entries"]) <= 50,
@@ -88,8 +161,9 @@ def prepare(root, manifest, stage):
     for index, row in enumerate(config["entries"], 1):
         try:
             check(isinstance(row, dict) and set(row) in (
-                {"key", "markdown"}, {"key", "markdown", "workspace", "view"}),
-                "expected key and markdown, optionally workspace and view")
+                {"key", "markdown"}, {"key", "markdown", "workspace", "view"},
+                {"key", "markdown", "png"}),
+                "expected key and markdown, optionally workspace and view or png")
             key = row["key"]
             check(isinstance(key, str) and KEY.fullmatch(key) and key not in plan,
                   "invalid or duplicate entry key")
@@ -106,6 +180,10 @@ def prepare(root, manifest, stage):
                 # Exported metadata can vary between runs. Identify the rendering inputs.
                 identity = json.dumps([IMAGE, row["view"], dsl]).encode()
                 digest = hashlib.sha256(identity).hexdigest()
+            elif "png" in row:
+                data = read_png(images, row["png"])
+                digest = hashlib.sha256(data).hexdigest()
+            if "workspace" in row or "png" in row:
                 (stage / (digest + ".png")).write_bytes(data)
                 item["image"] = digest
             plan[key] = item
@@ -113,8 +191,8 @@ def prepare(root, manifest, stage):
             detail = str(exc) if isinstance(exc, SyncError) else "cannot read input or render view"
             raise SyncError(f"entry {index}: {detail}") from None
     (stage / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
-    images = sum("image" in item for item in plan.values())
-    print(f"Prepared {len(plan)} Markdown blocks and {images} view PNGs. Only mapped inputs are covered.")
+    image_count = sum("image" in item for item in plan.values())
+    print(f"Prepared {len(plan)} Markdown blocks and {image_count} diagram PNGs. Only mapped inputs are covered.")
     candidates = {root / "README.md"} if (root / "README.md").is_file() else set()
     docs = root / "docs"
     if docs.is_dir() and not docs.is_symlink():
@@ -244,11 +322,12 @@ def main():
     prep = commands.add_parser("prepare")
     prep.add_argument("--root", type=Path, required=True)
     prep.add_argument("--manifest", default="craft-sync.json")
+    prep.add_argument("--images", type=Path)
     for command in (prep, commands.add_parser("apply")):
         command.add_argument("--stage", type=Path, required=True)
     args = parser.parse_args()
     if args.cmd == "prepare":
-        prepare(args.root.resolve(), args.manifest, args.stage)
+        prepare(args.root.resolve(), args.manifest, args.stage, args.images)
     else:
         config = json.loads(os.environ.get("CRAFT_CONNECTION") or "{}")
         check(isinstance(config, dict) and {"url", "targets"} <= set(config)

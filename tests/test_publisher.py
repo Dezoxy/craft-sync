@@ -1,14 +1,27 @@
 import copy
+import hashlib
 import io
 import json
 import os
+import struct
 import tempfile
 import unittest
+import zlib
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
 import publisher as pub
+
+
+def fixture_png(pixel=0):
+    def chunk(kind, data):
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    header = struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0)
+    return (pub.PNG + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(bytes([0, pixel])))
+            + chunk(b"IEND", b""))
 
 
 class FakeCraft:
@@ -71,6 +84,81 @@ class PublisherTests(unittest.TestCase):
             api.assert_not_called()
         self.assertEqual(json.loads((self.stage / "plan.json").read_text()),
                          {"guide": {"markdown": "Guide\n"}})
+
+    def image_manifest(self, name="guide.png", **extra):
+        (self.root / "guide.md").write_text("Guide\n")
+        (self.root / "craft-sync.json").write_text(json.dumps({
+            "entries": [dict(key="guide", markdown="guide.md", png=name, **extra)]}))
+
+    def image_directory(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        return Path(directory.name).resolve()
+
+    def test_prepare_png_apply_and_reapply(self):
+        self.image_manifest()
+        images = self.image_directory()
+        data = fixture_png()
+        (images / "guide.png").write_bytes(data)
+        (images / "ignored.png").write_bytes(b"not checked")
+        with patch("sys.argv", ["publisher.py", "prepare", "--root", str(self.root),
+                                "--stage", str(self.stage), "--images", str(images)]), (
+                patch.object(pub, "render")) as render:
+            pub.main()
+            render.assert_not_called()
+        plan = json.loads((self.stage / "plan.json").read_text())
+        digest = hashlib.sha256(data).hexdigest()
+        self.assertEqual(plan, {"guide": {"markdown": "Guide\n", "image": digest}})
+        self.assertEqual(list(self.stage.glob("*.png")), [self.stage / (digest + ".png")])
+        self.assertEqual((self.stage / (digest + ".png")).read_bytes(), data)
+        for _ in range(2):
+            pub.reconcile(self.api, plan, self.targets, self.stage)
+        self.assertEqual(self.api.writes, [("POST", "/blocks"), ("POST", "/upload"), ("PUT", "/blocks")])
+        self.assertEqual(self.api.pages["page"][-1]["markdown"], "Diagram " + digest)
+        (images / "guide.png").write_bytes(fixture_png(255))
+        next_stage = self.root / "next-stage"
+        pub.prepare(self.root, "craft-sync.json", next_stage, images)
+        changed = json.loads((next_stage / "plan.json").read_text())
+        self.assertEqual(changed["guide"]["image"], hashlib.sha256(fixture_png(255)).hexdigest())
+
+    def test_reject_unsafe_png_directories(self):
+        self.image_manifest()
+        images = self.image_directory()
+        link = self.root / "link"
+        link.symlink_to(images, target_is_directory=True)
+        for index, (directory, reason) in enumerate((
+                (None, "require --images"), (self.root, "outside the source tree"),
+                (link, "without symlinks"), (images / "missing", "must be a directory"))):
+            with self.subTest(directory=directory), self.assertRaisesRegex(pub.SyncError, reason):
+                pub.prepare(self.root, "craft-sync.json", self.stage.with_name(f"stage-{index}"), directory)
+
+    def test_reject_unsafe_png_inputs(self):
+        images = self.image_directory()
+        (images / "target.png").write_bytes(fixture_png())
+        (images / "linked.png").symlink_to(images / "target.png")
+        (images / "directory.png").mkdir()
+        with (images / "large.png").open("wb") as file:
+            file.truncate(pub.MAX_PNG_BYTES + 1)
+        for index, (name, reason) in enumerate((
+                ("../target.png", "expected a PNG basename"), ("images/target.png", "expected a PNG basename"),
+                (str(images / "target.png"), "expected a PNG basename"),
+                ("linked.png", "symlink"), ("missing.png", "missing"),
+                ("directory.png", "regular file"), ("large.png", "exceeds 10 MiB"))):
+            self.image_manifest(name)
+            with self.subTest(name=name), self.assertRaisesRegex(pub.SyncError, reason):
+                pub.prepare(self.root, "craft-sync.json", self.stage.with_name(f"stage-{index}"), images)
+
+    def test_reject_malformed_png(self):
+        valid = fixture_png()
+        for data in (b"not a PNG", pub.PNG, valid[:-1], valid + b"trailing",
+                     valid[:-1] + bytes([valid[-1] ^ 1])):
+            with self.subTest(data=data), self.assertRaises(pub.SyncError):
+                pub.validate_png(data)
+
+    def test_reject_combining_pre_rendered_png_and_workspace(self):
+        self.image_manifest(workspace="sample.dsl", view="Diagram")
+        with self.assertRaisesRegex(pub.SyncError, "optionally workspace and view or png"):
+            pub.prepare(self.root, "craft-sync.json", self.stage)
 
     def test_source_boundary(self):
         (self.root / "guide.md").write_text("Safe")
